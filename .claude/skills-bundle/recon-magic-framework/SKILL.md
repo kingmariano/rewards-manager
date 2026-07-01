@@ -14,10 +14,9 @@ description: >-
 
 This skill ports the **entire** Recon-Fuzz/recon-magic-framework workflow set
 into Claude. When invoked, it asks the user which workflow to run, then executes
-that workflow's phases directly — no Python engine required.
-
-All workflows, agent prompts, and shared reference docs are bundled under
-`references/` of this skill:
+that workflow's phases directly — no Python engine required. It is fully
+self-contained: every workflow, agent prompt, reference doc, and stage guide is
+bundled under `references/`.
 
 - `references/catalog.md` — every runnable workflow, grouped, with its **exact
   flattened phase sequence** (the ordered agent prompts + decision gates).
@@ -25,8 +24,26 @@ All workflows, agent prompts, and shared reference docs are bundled under
 - `references/agent/*.md` — the 75 agent/sub-agent prompts each phase runs.
 - `references/prompts/*.md` — shared docs the agents reference (styleguide,
   clamping-handler-rules, invariant-workshop, objective-coverage, audit-template).
+- `references/guides/*.md` — distilled domain guidance for each stage (audit,
+  fuzzing setup, properties, coverage/clamping, and overview). Consult the
+  matching guide for deeper help within a stage.
 
 ## What to do when invoked
+
+### 0. Resume check (do this FIRST, before showing any menu)
+This suite can run for a long time and may span usage-limit windows or fresh
+sessions. Before anything else, check the target repo for a checkpoint at
+`magic/recon-progress.json`.
+
+- **If it exists and `magic/recon-COMPLETE.md` does not:** do NOT show the menu.
+  Announce the in-progress workflow, then **resume** — continue from the first
+  phase listed in `phases` that is not in `completed`. Re-run only that
+  next-incomplete phase (a phase cut off mid-run is simply redone). Skip to "Execute".
+- **If `magic/recon-COMPLETE.md` exists:** report that the workflow is already
+  complete and ask whether to start a new one.
+- **If no progress file exists:** this is a fresh start — continue to step 1.
+
+See "Resumability" below for the checkpoint format and rules.
 
 ### 1. Establish the target repo
 Confirm the working directory is the root of the Solidity/Foundry repo to operate
@@ -98,6 +115,9 @@ Before executing a real (non-demo) workflow, briefly confirm:
   uninterrupted.
 - Heads-up on length: composite/coverage workflows are long (e.g.
   `workflow-fuzzing-coverage` = 36 phases). Offer to run a single stage first.
+- **Toolchain**: the workflows shell out to `forge` (Foundry) and, for fuzzing
+  stages, `echidna` / `medusa` / `lcov`. If a needed tool is missing, tell the
+  user how to install it rather than failing silently.
 
 ### 4. Execute the chosen workflow
 Open `references/catalog.md`, find the chosen workflow's **flattened phase
@@ -124,9 +144,60 @@ Track progress with a todo list mirroring the phases, commit after phases that
 set `shouldCommitChanges: true` (if the user wants commits), and stop early when
 a gate says STOP (e.g. `CRITICAL_STOP.md` / `COMPILATION_FAILED.md`).
 
-## Relationship to the other recon-* skills
-The thematic skills (`recon-smart-contract-audit`, `recon-invariant-fuzzing-setup`,
-`recon-invariant-properties`, `recon-coverage-clamping`) hold the distilled
-domain knowledge for one stage each. This skill is the **orchestrator** that runs
-the actual multi-phase workflows; lean on those skills for deeper guidance within
-a stage.
+## Resumability (long / multi-day runs across usage-limit resets)
+The full suite may outlast a single session or usage window. To make it safe to
+stop and resume in a **fresh** session (e.g. a scheduled routine re-run after the
+limit resets) with no human "continue", checkpoint progress into the target repo:
+
+1. **At the very start of a fresh run**, after the user picks a workflow, write
+   `magic/recon-progress.json`:
+   ```json
+   {
+     "workflow": "<workflow-name>",
+     "phases": ["<flattened phase 1>", "<phase 2>", "..."],
+     "completed": [],
+     "updated": "<ISO-8601 timestamp>"
+   }
+   ```
+   The `phases` array is the full flattened sequence from `references/catalog.md`.
+2. **After each phase completes**, append it to `completed`, refresh `updated`,
+   write the file, and (if commits are enabled) `git add magic/ && git commit` so
+   the checkpoint is durable. The next session derives the resume point purely
+   from this committed file — so a session cut off by the usage limit or a
+   reclaimed container loses at most the single in-progress phase.
+3. **On every invocation**, the resume check in step 0 decides menu-vs-resume.
+4. **When the last phase finishes**, write `magic/recon-COMPLETE.md` (with a short
+   summary) and report.
+
+### Auto-continue after a usage-limit reset (no manual "continue")
+Set up a **scheduled Routine** at <https://claude.ai/code/routines> pointed at the
+target repo. Because scheduled runs that hit the usage limit are rejected until
+the window resets — and the next scheduled run after the reset executes
+automatically — a recurring routine *is* the "wait for reset, then resume" worker.
+
+- **Schedule:** a recurring cadence (minimum 1 hour; e.g. every 3–5 hours so a
+  run lands shortly after each window reset).
+- **Repository:** the target repo. Enable **Allow unrestricted branch pushes** and
+  work on a fixed branch (e.g. `recon/run`) so each run can read the previous
+  run's checkpoint. Routines clone the **default branch**, so the prompt must
+  `git fetch origin recon/run && git checkout recon/run` at the start if that
+  branch exists (else create it), then push the checkpoint back to it each phase.
+- **Routine prompt (self-contained):**
+  > Run /recon-magic-framework on this repo in **resume mode**. First `git fetch
+  > origin recon/run` and check it out if it exists (else create it from the
+  > default branch). If `magic/recon-COMPLETE.md` exists, stop and report done.
+  > Otherwise read `magic/recon-progress.json` and continue from the first phase
+  > not in `completed`; commit + push `magic/` to `recon/run` after each phase.
+
+This loop needs no usage-meter reading and no 97% threshold: each phase is
+checkpointed, so stopping anywhere is safe and the next post-reset run resumes
+exactly where it left off. (If you'd rather never pause, enabling usage credits
+under Settings → Billing lets routines continue on metered overage instead.)
+
+## Per-stage deep guidance
+For richer help within a single stage, read the matching bundled guide:
+- `references/guides/recon-smart-contract-audit.md` — phased audit & bug reporting
+- `references/guides/recon-invariant-fuzzing-setup.md` — Echidna/Medusa scaffolding
+- `references/guides/recon-invariant-properties.md` — invariant/property taxonomy
+- `references/guides/recon-coverage-clamping.md` — coverage analysis + clamped handlers
+- `references/guides/recon-magic.md` — overview + end-to-end methodology
